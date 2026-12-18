@@ -90,6 +90,8 @@ jobs:
           Write-Host "---- generated imguifiledialog cmake files"
           Get-ChildItem "out\build\generators" -Filter "imguifiledialog*" -ErrorAction SilentlyContinue |
               ForEach-Object { Write-Host $_.Name }
+          Write-Host "---- exports of ImGuiFileDialog.dll"
+          dumpbin /exports "out\dependencies\full_deploy\host\imguifiledialog\0.6.8\Release\x86_64\bin\ImGuiFileDialog.dll" | Select-Object -First 30
           Write-Host "---- libs and libdirs recorded for Release"
           Get-Content "out\build\generators\imguifiledialog-release-x86_64-data.cmake" -ErrorAction SilentlyContinue |
               Select-String -Pattern "LIBS|LIB_DIRS|SYSTEM_LIBS"
@@ -101,11 +103,13 @@ jobs:
         run: |
           # CI checkout only, never committed: configure without the luxcoreui sample
           $text = Get-Content CMakeLists.txt -Raw
-          $patched = $text.Replace('option(LUXCORE_BUILD_UI "Build the luxcoreui sample application" ON)', 'option(LUXCORE_BUILD_UI "Build the luxcoreui sample application" OFF)')
+          # A plain set() is needed: the failed configure already cached LUXCORE_BUILD_UI=ON
+          $patched = $text.Replace('option(LUXCORE_BUILD_UI "Build the luxcoreui sample application" ON)', 'set(LUXCORE_BUILD_UI OFF)')
           if ($patched -eq $text) { throw "LUXCORE_BUILD_UI option line not found in CMakeLists.txt" }
           Set-Content CMakeLists.txt $patched -NoNewline
           cmd /c "make luxcore"
-          if ($LASTEXITCODE -ne 0) { throw "make luxcore failed without luxcoreui too" }
+          # make.bat does not pass its failure code on, so check the result itself
+          if (-not (Test-Path "out\build\build-Release.ninja")) { throw "make luxcore failed without luxcoreui too" }
 
       - name: Build luxcoreui
         if: steps.build_core.outcome == 'success'
