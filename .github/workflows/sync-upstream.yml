@@ -1,0 +1,76 @@
+name: Sync from upstream
+
+# Keeps this fork's main branch level with claudianus/SuperLuxCore, and starts a Windows release build when it changed.
+#
+# Needs once: Settings -> Actions -> General -> allow workflows (forks start with Actions off),
+# and for upstream commits that change files under .github/workflows a token that may push workflow files:
+# add a personal access token (scopes "repo" and "workflow") as the repository secret SYNC_TOKEN.
+# Without that secret the sync still works while upstream does not touch .github/workflows.
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'   # every 6 hours, at minute 17
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPOSITORY: claudianus/SuperLuxCore
+  UPSTREAM_BRANCH: main
+  FORK_BRANCH: main
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout the fork
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.FORK_BRANCH }}
+          fetch-depth: 0
+          token: ${{ secrets.SYNC_TOKEN || github.token }}
+
+      - name: Merge upstream
+        id: merge
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream "https://github.com/${UPSTREAM_REPOSITORY}.git"
+          git fetch upstream "${UPSTREAM_BRANCH}"
+          before=$(git rev-parse HEAD)
+          if git merge-base --is-ancestor "upstream/${UPSTREAM_BRANCH}" HEAD; then
+            echo "Already up to date with upstream."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git merge --ff-only "upstream/${UPSTREAM_BRANCH}"; then
+            echo "Fast-forwarded to upstream."
+          elif git merge --no-edit -m "Merge upstream ${UPSTREAM_REPOSITORY}@${UPSTREAM_BRANCH}" "upstream/${UPSTREAM_BRANCH}"; then
+            echo "Merged upstream (the fork has commits of its own)."
+          else
+            git merge --abort || true
+            echo "::error::Merge conflict between the fork and upstream. Resolve it by hand: git fetch upstream && git merge upstream/${UPSTREAM_BRANCH}"
+            exit 1
+          fi
+          if [ "$before" = "$(git rev-parse HEAD)" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Push
+        if: steps.merge.outputs.changed == 'true'
+        run: git push origin "HEAD:${FORK_BRANCH}"
+
+      # A push made with the built-in token does not start other workflows, so the release build is started by hand
+      - name: Start the Windows release build
+        if: steps.merge.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run win64-release.yml --ref "${FORK_BRANCH}"

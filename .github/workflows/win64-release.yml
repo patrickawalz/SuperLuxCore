@@ -1,0 +1,149 @@
+name: Windows x64 release build
+
+# Builds LuxCore, luxcoreui and luxcoreconsole (Release, 64 bit; the programs run on Windows 10 and Windows 11)
+# and publishes them as a GitHub release of this repository: Releases -> the newest "win64-..." entry.
+#
+# Started by hand (Actions tab -> Run workflow), by the "Sync from upstream" workflow when upstream changed,
+# and on every Monday as a safety net.
+
+on:
+  workflow_dispatch:
+    inputs:
+      with_python:
+        description: 'Also build the Python module (pysuperluxcore)'
+        type: boolean
+        default: false
+      keep_releases:
+        description: 'How many win64 releases to keep (older ones are deleted)'
+        type: number
+        default: 5
+  schedule:
+    - cron: '43 5 * * 1'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: win64-release
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build and release (Windows x64, Release)
+    runs-on: windows-2022
+    timeout-minutes: 180
+    env:
+      LUX_BUILD_TYPE: Release
+      CONAN_HOME: ${{ github.workspace }}\.conan2
+      GH_TOKEN: ${{ github.token }}
+
+    steps:
+      - name: Allow long paths
+        shell: bash
+        run: git config --system core.longpaths true
+
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Cache the Conan packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}\.conan2
+          key: conan-win64-Release-${{ hashFiles('build-system/**', 'pyproject.toml') }}
+          restore-keys: |
+            conan-win64-Release-
+
+      - name: Visual Studio environment (x64)
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install Conan and wheel
+        shell: cmd
+        run: |
+          rem "make deps" asks for wheel even when no Python wheel is built
+          python -m pip install --upgrade pip
+          pip install conan wheel
+
+      - name: Dependencies (make deps)
+        shell: cmd
+        run: make deps
+
+      - name: Build luxcore
+        shell: cmd
+        run: make luxcore
+
+      - name: Build luxcoreui
+        shell: cmd
+        run: make luxcoreui
+
+      - name: Build luxcoreconsole
+        shell: cmd
+        run: make luxcoreconsole
+
+      - name: Build pysuperluxcore
+        if: inputs.with_python
+        shell: cmd
+        run: make pysuperluxcore
+
+      - name: Bundle
+        id: bundle
+        shell: pwsh
+        run: |
+          $source = "out\install\Release"
+          if (-not (Test-Path "$source\bin")) { throw "No $source\bin folder: the build produced no install tree." }
+          $short = (git rev-parse --short=8 HEAD)
+          $stamp = (Get-Date).ToUniversalTime().ToString("yyyyMMdd-HHmm")
+          $tag = "win64-$stamp-$short"
+          $zip = "SuperLuxCore-Windows-x64-$tag.zip"
+          Compress-Archive -Path "$source\*" -DestinationPath $zip -CompressionLevel Optimal
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "zip=$zip" >> $env:GITHUB_OUTPUT
+          "short=$short" >> $env:GITHUB_OUTPUT
+
+      - name: Publish the release
+        shell: pwsh
+        run: |
+          $notes = "Windows x64 Release build of SuperLuxCore at commit ${{ github.sha }}.`nUnzip it and run bin\luxcoreconsole.exe or bin\luxcoreui.exe, for example:`nbin\luxcoreconsole.exe -D batch.halttime 10 scenes\cornell\cornell.cfg"
+          gh release create "${{ steps.bundle.outputs.tag }}" "${{ steps.bundle.outputs.zip }}" `
+            --title "SuperLuxCore Windows x64 ${{ steps.bundle.outputs.short }}" `
+            --notes $notes `
+            --target "${{ github.sha }}" `
+            --prerelease
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
+
+      - name: Delete the old win64 releases
+        shell: pwsh
+        run: |
+          $keep = [int]"${{ inputs.keep_releases || 5 }}"
+          $tags = gh release list --limit 100 --json tagName,createdAt | ConvertFrom-Json |
+              Where-Object { $_.tagName -like "win64-*" } | Sort-Object createdAt -Descending
+          $old = $tags | Select-Object -Skip $keep
+          foreach ($release in $old)
+          {
+              gh release delete $release.tagName --cleanup-tag --yes
+          }
+
+      - name: Keep the zip as a run artifact too
+        uses: actions/upload-artifact@v4
+        with:
+          name: SuperLuxCore-Windows-x64
+          path: ${{ steps.bundle.outputs.zip }}
+          if-no-files-found: error
+
+      - name: Logs (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            out/**/CMakeFiles/CMakeConfigureLog.yaml
+            out/**/CMakeFiles/CMakeError.log
+            out/**/CMakeFiles/CMakeOutput.log
+            .conan2/p/**/*.log
+          if-no-files-found: ignore
