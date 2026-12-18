@@ -74,6 +74,35 @@ jobs:
         shell: cmd
         run: make deps
 
+      - name: Build the missing ImGuiFileDialog import library
+        shell: pwsh
+        run: |
+          # The prebuilt Windows package ships ImGuiFileDialog.dll with no exports and no
+          # ImGuiFileDialog.lib, so luxcoreui cannot link. Build the same release (v0.6.8)
+          # as a static library into the package's lib folder. Does nothing once the
+          # package contains the .lib.
+          $package = Get-ChildItem "out\dependencies\full_deploy\host\imguifiledialog" -Directory -Recurse -Filter "x86_64" | Where-Object { $_.FullName -like "*\Release\x86_64" } | Select-Object -First 1
+          if ($null -eq $package) { throw "imguifiledialog package folder not found" }
+          $libDirectory = Join-Path $package.FullName "lib"
+          $libFile = Join-Path $libDirectory "ImGuiFileDialog.lib"
+          if (Test-Path $libFile)
+          {
+              Write-Host "ImGuiFileDialog.lib already present, nothing to build"
+              exit 0
+          }
+          $imguiHeader = Get-ChildItem "out\dependencies\full_deploy\host\imgui" -Recurse -Filter "imgui_internal.h" | Select-Object -First 1
+          if ($null -eq $imguiHeader) { throw "imgui headers not found" }
+          $source = Join-Path $env:RUNNER_TEMP "ImGuiFileDialog"
+          git clone --depth 1 --branch v0.6.8 https://github.com/aiekick/ImGuiFileDialog.git $source
+          if ($LASTEXITCODE -ne 0) { throw "git clone of ImGuiFileDialog failed" }
+          $objectFile = Join-Path $env:RUNNER_TEMP "ImGuiFileDialog.obj"
+          cl /nologo /O2 /MD /EHsc /std:c++17 /c "$source\ImGuiFileDialog.cpp" "/I$source" "/I$($imguiHeader.DirectoryName)" "/Fo$objectFile"
+          if ($LASTEXITCODE -ne 0) { throw "compiling ImGuiFileDialog failed" }
+          New-Item -ItemType Directory -Force $libDirectory | Out-Null
+          lib /nologo "/OUT:$libFile" $objectFile
+          if ($LASTEXITCODE -ne 0) { throw "creating ImGuiFileDialog.lib failed" }
+          Write-Host "Built $libFile"
+
       - name: Patch the MSVC compile error in sampleresult_types.cl
         shell: pwsh
         run: |
