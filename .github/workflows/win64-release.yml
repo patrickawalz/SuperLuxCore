@@ -74,6 +74,24 @@ jobs:
         shell: cmd
         run: make deps
 
+      - name: Patch the MSVC compile error in sampleresult_types.cl
+        shell: pwsh
+        run: |
+          # CI checkout only, never committed. MSVC has no 'uint' type; the OpenCL
+          # kernel header is also compiled as C++ on the host. Does nothing once upstream fixes it.
+          $file = "include\slg\film\sampleresult_types.cl"
+          $text = Get-Content $file -Raw
+          $patched = $text.Replace("uint valid, pixelX, pixelY;", "unsigned int valid, pixelX, pixelY;").Replace("uint materialID, objectID;", "unsigned int materialID, objectID;")
+          if ($patched -ne $text)
+          {
+              Set-Content $file $patched -NoNewline
+              Write-Host "Patched $file"
+          }
+          else
+          {
+              Write-Host "Nothing to patch in $file"
+          }
+
       - name: Build luxcore
         id: build_core
         continue-on-error: true
